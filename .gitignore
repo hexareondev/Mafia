@@ -1,8 +1,2 @@
-node_modules
-dist
-.env
-.env.*
-!.env.example
-.DS_Store
-coverage
-*.log
+tsconfig.tsbuildinfo
+node_modules/

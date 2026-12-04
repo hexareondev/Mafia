@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
-import { ArrowLeft, Check, Copy, Crown, DoorOpen, MessageCircle, Moon, Send, Shield, Users } from "lucide-react";
+import { ArrowLeft, Bot, Check, Copy, Crown, DoorOpen, MessageCircle, Moon, Send, Shield, UserX, Users } from "lucide-react";
 import type { ClientToServerEvents, ServerToClientEvents, RoomSnapshot, Role, PlayerSession } from "@mafia/shared";
+import { MAX_BOTS, MAX_PLAYERS, MIN_PLAYERS_TO_START } from "@mafia/shared";
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL ?? "http://localhost:3001";
 type MafiaSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -50,6 +51,7 @@ export default function App() {
   const [chatDraft, setChatDraft] = useState("");
   const [error, setError] = useState("");
   const [clockNow, setClockNow] = useState(Date.now());
+  const [botsWorking, setBotsWorking] = useState(false);
 
   useEffect(() => {
     activeRoomRef.current = room;
@@ -147,6 +149,28 @@ export default function App() {
     });
   };
 
+  const addBots = (count: number) => {
+    if (!socket || botsWorking) return;
+    setError("");
+    setBotsWorking(true);
+    socket.emit("room:bots:add", { count }, (result) => {
+      setBotsWorking(false);
+      if (result.ok) setRoom(result.room);
+      else setError(result.error);
+    });
+  };
+
+  const removeBot = () => {
+    if (!socket || botsWorking) return;
+    setError("");
+    setBotsWorking(true);
+    socket.emit("room:bots:remove", (result) => {
+      setBotsWorking(false);
+      if (result.ok) setRoom(result.room);
+      else setError(result.error);
+    });
+  };
+
   const startGame = () => {
     if (!socket) return;
     setError("");
@@ -198,6 +222,10 @@ export default function App() {
   };
 
   const isHost = room?.hostId === session?.playerId;
+  const botCount = room?.players.filter((player) => player.isBot).length ?? 0;
+  const humanCount = (room?.players.length ?? 0) - botCount;
+  const botsToAdd = Math.max(0, MIN_PLAYERS_TO_START - humanCount);
+  const canAddBots = Boolean(isHost && room && room.status === "lobby" && botCount < MAX_BOTS && room.players.length < MAX_PLAYERS);
   const allReady = Boolean(room?.players.length && room.players.every((player) => player.ready));
   const canStart = Boolean(isHost && room && room.players.length >= 4 && allReady && room.status === "lobby");
 
@@ -325,18 +353,25 @@ export default function App() {
                 <div className="code-line"><strong>{room.code}</strong><div className="code-actions"><button onClick={copyRoomCode} aria-label="Скопировать код" title="Скопировать код"><Copy size={17} /></button><button onClick={copyInviteLink} aria-label="Скопировать ссылку-приглашение" title="Скопировать ссылку-приглашение"><DoorOpen size={17} /></button></div></div>
                 <p>Скопируйте код или ссылку — по ссылке друзьям останется только ввести ник.</p>
               </div>
-              <div className="players-heading"><span><Users size={17} /> Игроки</span><b>{room.players.length} / 12</b></div>
+              <div className="players-heading"><span><Users size={17} /> Игроки</span><b>{room.players.length} / {MAX_PLAYERS}</b></div>
               <div className="players-list">
                 {room.players.map((player, index) => (
                   <div className="player-row" key={player.id}>
                     <div className="player-avatar">{player.name.slice(0, 1).toUpperCase()}</div>
-                    <span>{player.name}</span>
+                    <span>{player.name}{player.isBot ? " 🤖" : ""}</span>
                     {player.isHost && <small><Crown size={13} /> СОЗДАТЕЛЬ</small>}
                     <span className={player.ready ? "ready-state is-ready" : "ready-state"}>{player.ready ? "ГОТОВ" : "НЕ ГОТОВ"}</span>
                     <span className="player-number">#{String(index + 1).padStart(2, "0")}</span>
                   </div>
                 ))}
               </div>
+              {isHost && (
+                <div className="bot-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "12px 0" }}>
+                  {botsToAdd > 0 && <button className="secondary-button" disabled={!connected || botsWorking || !canAddBots} onClick={() => addBots(botsToAdd)}><Bot size={16} /> Добавить ботов до {MIN_PLAYERS_TO_START}</button>}
+                  <button className="secondary-button" disabled={!connected || botsWorking || room.players.length >= MAX_PLAYERS} onClick={() => addBots(1)}><Bot size={16} /> +1 бот</button>
+                  {botCount > 0 && <button className="secondary-button" disabled={!connected || botsWorking} onClick={removeBot}><UserX size={16} /> Убрать бота</button>}
+                </div>
+              )}
               <div className="lobby-actions">
                 <button className="secondary-button" onClick={() => setReady(!room.players.find((player) => player.id === session?.playerId)?.ready)}>
                   <Check size={16} /> {room.players.find((player) => player.id === session?.playerId)?.ready ? "Я не готов" : "Я готов"}

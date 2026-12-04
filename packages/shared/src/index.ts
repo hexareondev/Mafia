@@ -1,5 +1,7 @@
 export const ROOM_CODE_LENGTH = 5;
 export const MIN_PLAYERS_TO_START = 4;
+export const MAX_PLAYERS = 12;
+export const MAX_BOTS = 8;
 
 export type Role = "mafia" | "doctor" | "detective" | "citizen";
 export type GamePhase = "night" | "day";
@@ -13,6 +15,7 @@ export type PlayerSummary = {
   isHost: boolean;
   ready: boolean;
   alive: boolean;
+  isBot?: boolean;
 };
 
 export type RoomSnapshot = {
@@ -41,6 +44,8 @@ export interface ClientToServerEvents {
   "room:rejoin": (payload: PlayerSession, callback: (result: ActionResult) => void) => void;
   "room:leave": () => void;
   "room:ready": (payload: { ready: boolean }, callback: (result: ActionResult) => void) => void;
+  "room:bots:add": (payload: { count: number }, callback: (result: ActionResult) => void) => void;
+  "room:bots:remove": (callback: (result: ActionResult) => void) => void;
   "game:start": (callback: (result: ActionResult) => void) => void;
   "game:night-action": (payload: { targetId: string }, callback: (result: ActionResult) => void) => void;
   "game:day-vote": (payload: { targetId: string }, callback: (result: ActionResult) => void) => void;
