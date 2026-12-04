@@ -4,8 +4,11 @@ import { createServer } from "node:http";
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { deleteStoredRoom, getRoomStorageMode, initializeRoomStorage, saveStoredRoom } from "./storage.js";
 import { createRoleDeck, getUniqueVoteLeader, getWinner } from "./game.js";
+import { BOT_LINES, createBotPlayers, scheduleBotActions, stopBotActivity } from "./bots.js";
 import { Server, type Socket } from "socket.io";
 import {
+  MAX_BOTS,
+  MAX_PLAYERS,
   MIN_PLAYERS_TO_START,
   ROOM_CODE_LENGTH,
   type ChatMessage,
@@ -38,6 +41,7 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEve
 });
 
 type RoomPlayer = PlayerSummary & { socketId: string; reconnectTokenHash: string };
+type BotState = { nextChatAt: number };
 type Room = {
   code: string;
   players: RoomPlayer[];
@@ -55,12 +59,15 @@ type Room = {
   mafiaVotes: Map<string, string>;
   doctorTarget: string | null;
   detectiveActed: boolean;
+  bots: Map<string, BotState>;
 };
 
 const rooms = new Map<string, Room>();
 const socketRooms = new Map<string, string>();
 const phaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const botTickTimers = new Map<string, ReturnType<typeof setInterval>>();
+const BOT_CHAT_MIN_MS = Math.max(10_000, Number(process.env.BOT_CHAT_INTERVAL_SECONDS ?? 25) * 1000);
 
 function hashReconnectToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -100,6 +107,97 @@ function schedulePhaseTimer(room: Room): void {
     else if (room.phase === "day") resolveDay(room, true);
   }, Math.max(0, room.phaseEndsAt - Date.now()));
   phaseTimers.set(room.code, timer);
+  scheduleBotsForPhase(room);
+}
+
+function livingBots(room: Room): RoomPlayer[] {
+  return room.players.filter((player) => player.isBot && player.alive);
+}
+
+function addBotChat(room: Room, bot: RoomPlayer, text: string): void {
+  const message: ChatMessage = {
+    id: `${bot.id}-${Date.now()}-${randomInt(1_000_000)}`,
+    playerId: bot.id,
+    playerName: bot.name,
+    text,
+    sentAt: Date.now(),
+  };
+  room.chatMessages.push(message);
+  if (room.chatMessages.length > 40) room.chatMessages.shift();
+  emitRoom(room);
+}
+
+/** Periodic ambient chatter while it is day and bots are alive. */
+function ensureBotTicker(room: Room): void {
+  if (livingBots(room).length === 0) return;
+  if (botTickTimers.has(room.code)) return;
+  const timer = setInterval(() => {
+    if (room.status !== "playing" || room.phase !== "day") return;
+    const bots = livingBots(room);
+    if (bots.length === 0) return;
+    const now = Date.now();
+    for (const bot of bots) {
+      const state = room.bots.get(bot.id) ?? { nextChatAt: now + randomInt(5_000, BOT_CHAT_MIN_MS) };
+      room.bots.set(bot.id, state);
+      if (now < state.nextChatAt) continue;
+      state.nextChatAt = now + randomInt(BOT_CHAT_MIN_MS, BOT_CHAT_MIN_MS * 3);
+      const line = BOT_LINES[randomInt(BOT_LINES.length)]!;
+      addBotChat(room, bot, line);
+      return; // at most one bot message per tick keeps chat readable
+    }
+  }, 5_000);
+  timer.unref?.();
+  botTickTimers.set(room.code, timer);
+}
+
+function stopBotTicker(roomCode: string): void {
+  const timer = botTickTimers.get(roomCode);
+  if (timer) clearInterval(timer);
+  botTickTimers.delete(roomCode);
+}
+
+/** One-shot scheduled actions (night kills / heals / checks, day votes) for a phase. */
+function scheduleBotsForPhase(room: Room): void {
+  stopBotActivity(room.code);
+  if (room.status !== "playing" || livingBots(room).length === 0) return;
+  ensureBotTicker(room);
+  scheduleBotActions(room, {
+    onNightAction: (botId, targetId) => applyBotNightAction(room, botId, targetId),
+    onDayVote: (botId, targetId) => applyBotDayVote(room, botId, targetId),
+    onChat: (botId, text) => {
+      const bot = room.players.find((player) => player.id === botId);
+      if (bot && bot.alive && room.phase === "day") addBotChat(room, bot, text);
+    },
+  });
+}
+
+function applyBotNightAction(room: Room, botId: string, targetId: string): void {
+  if (room.status !== "playing" || room.phase !== "night") return;
+  const actor = room.players.find((player) => player.id === botId && player.alive);
+  const target = room.players.find((player) => player.id === targetId && player.alive);
+  if (!actor || !target) return;
+  const role = room.roles.get(actor.id);
+  if (role === "mafia") {
+    if (!room.mafiaVotes.has(actor.id) && room.roles.get(target.id) !== "mafia") {
+      room.mafiaVotes.set(actor.id, target.id);
+    }
+  } else if (role === "doctor") {
+    if (room.doctorTarget === null) room.doctorTarget = target.id;
+  } else if (role === "detective") {
+    if (!room.detectiveActed) room.detectiveActed = true;
+  }
+  void saveStoredRoom(room).catch((error: unknown) => console.error("Failed to persist bot night action:", error));
+  resolveNight(room);
+}
+
+function applyBotDayVote(room: Room, botId: string, targetId: string): void {
+  if (room.status !== "playing" || room.phase !== "day") return;
+  const actor = room.players.find((player) => player.id === botId && player.alive);
+  const target = room.players.find((player) => player.id === targetId && player.alive);
+  if (!actor || !target || actor.id === target.id || room.dayVotes.has(actor.id)) return;
+  room.dayVotes.set(actor.id, target.id);
+  void saveStoredRoom(room).catch((error: unknown) => console.error("Failed to persist bot day vote:", error));
+  resolveDay(room);
 }
 
 function makeRoomCode(): string {
@@ -112,7 +210,7 @@ function makeRoomCode(): string {
 }
 
 function publicPlayers(room: Room): PlayerSummary[] {
-  return room.players.map(({ id, name, isHost, ready, alive }) => ({ id, name, isHost, ready, alive }));
+  return room.players.map(({ id, name, isHost, ready, alive, isBot }) => ({ id, name, isHost, ready, alive, isBot }));
 }
 
 function snapshot(room: Room): RoomSnapshot {
@@ -166,6 +264,8 @@ function finishIfWinner(room: Room): boolean {
   room.phase = null;
   room.phaseEndsAt = null;
   clearPhaseTimer(room);
+  stopBotTicker(room.code);
+  stopBotActivity(room.code);
   room.winner = winner;
   emitRoom(room);
   return true;
@@ -266,8 +366,8 @@ function leaveCurrentRoom(socket: Socket<ClientToServerEvents, ServerToClientEve
   socket.leave(roomCode);
   if (!room) return;
 
-  const leavingPlayer = room.players.find((player) => player.socketId === socket.id);
-  room.players = room.players.filter((player) => player.socketId !== socket.id);
+  const leavingPlayer = room.players.find((player) => !player.isBot && player.socketId === socket.id);
+  room.players = room.players.filter((player) => player.isBot || player.socketId !== socket.id);
   if (leavingPlayer) {
     room.roles.delete(leavingPlayer.id);
     room.mafiaVotes.delete(leavingPlayer.id);
@@ -276,13 +376,26 @@ function leaveCurrentRoom(socket: Socket<ClientToServerEvents, ServerToClientEve
   }
   if (room.players.length === 0) {
     clearPhaseTimer(room);
+    stopBotTicker(roomCode);
+    stopBotActivity(roomCode);
     rooms.delete(roomCode);
     void deleteStoredRoom(roomCode).catch((error: unknown) => console.error("Failed to delete stored room:", error));
     return;
   }
   if (!room.players.some((player) => player.isHost)) {
-    room.players[0]!.isHost = true;
-    room.players[0]!.ready = false;
+    const humanHost = room.players.find((player) => !player.isBot);
+    if (humanHost) {
+      humanHost.isHost = true;
+      humanHost.ready = false;
+    } else {
+      // Only bots remain — the room is effectively empty.
+      clearPhaseTimer(room);
+      stopBotTicker(roomCode);
+      stopBotActivity(roomCode);
+      rooms.delete(roomCode);
+      void deleteStoredRoom(roomCode).catch((error: unknown) => console.error("Failed to delete stored room:", error));
+      return;
+    }
   }
   if (room.status === "playing") {
     if (!finishIfWinner(room)) {
@@ -331,7 +444,7 @@ io.on("connection", (socket) => {
     const room: Room = {
       code, players: [player], createdAt: Date.now(), status: "lobby", phase: null, phaseEndsAt: null, dayNumber: 0,
       winner: null, lastNightMessage: null, lastDayMessage: null, chatMessages: [], dayVotes: new Map(), roles: new Map(), mafiaVotes: new Map(),
-      doctorTarget: null, detectiveActed: false,
+      doctorTarget: null, detectiveActed: false, bots: new Map(),
     };
     rooms.set(code, room);
     socket.join(code);
@@ -347,7 +460,7 @@ io.on("connection", (socket) => {
     if (!name) return callback({ ok: false, error: "Введите имя игрока." });
     if (!room) return callback({ ok: false, error: "Комната не найдена. Проверьте код." });
     if (room.status !== "lobby") return callback({ ok: false, error: "Игра уже началась." });
-    if (room.players.length >= 12) return callback({ ok: false, error: "В комнате уже 12 игроков." });
+    if (room.players.length >= MAX_PLAYERS) return callback({ ok: false, error: `В комнате уже ${MAX_PLAYERS} игроков.` });
     if (room.players.some((player) => player.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
       return callback({ ok: false, error: "Это имя уже занято в комнате." });
     }
@@ -395,9 +508,54 @@ io.on("connection", (socket) => {
     const roomCode = socketRooms.get(socket.id);
     const room = roomCode ? rooms.get(roomCode) : undefined;
     if (!room || room.status !== "lobby") return callback({ ok: false, error: "Нельзя изменить готовность сейчас." });
-    const player = room.players.find((item) => item.socketId === socket.id);
+    const player = room.players.find((item) => !item.isBot && item.socketId === socket.id);
     if (!player) return callback({ ok: false, error: "Игрок не найден в комнате." });
     player.ready = Boolean(ready);
+    emitRoom(room);
+    callback({ ok: true, room: snapshot(room) });
+  });
+
+  socket.on("room:bots:add", ({ count: rawCount }, callback) => {
+    const roomCode = socketRooms.get(socket.id);
+    const room = roomCode ? rooms.get(roomCode) : undefined;
+    if (!room || room.status !== "lobby") return callback({ ok: false, error: "Ботов можно добавлять только в лобби." });
+    const requester = room.players.find((player) => player.socketId === socket.id);
+    if (!requester?.isHost) return callback({ ok: false, error: "Только создатель комнаты может добавлять ботов." });
+
+    const requested = Math.floor(Number(rawCount));
+    if (!Number.isFinite(requested) || requested < 1) return callback({ ok: false, error: "Некорректное количество ботов." });
+    const botCount = room.players.filter((player) => player.isBot).length;
+    if (botCount >= MAX_BOTS) return callback({ ok: false, error: `В комнате уже максимум ${MAX_BOTS} ботов.` });
+    const slotsLeft = MAX_PLAYERS - room.players.length;
+    if (slotsLeft <= 0) return callback({ ok: false, error: `В комнате уже ${MAX_PLAYERS} игроков.` });
+
+    const existingNames = new Set(room.players.map((player) => player.name.toLocaleLowerCase()));
+    const created = createBotPlayers(Math.min(requested, MAX_BOTS - botCount, slotsLeft), existingNames);
+    if (created.length === 0) return callback({ ok: false, error: "Не удалось придумать уникальные имена для ботов." });
+
+    for (const bot of created) {
+      room.players.push({ ...bot, isBot: true, socketId: "", reconnectTokenHash: "", ready: true, alive: true, isHost: false });
+    }
+    emitRoom(room);
+    callback({ ok: true, room: snapshot(room) });
+  });
+
+  socket.on("room:bots:remove", (callback) => {
+    const roomCode = socketRooms.get(socket.id);
+    const room = roomCode ? rooms.get(roomCode) : undefined;
+    if (!room || room.status !== "lobby") return callback({ ok: false, error: "Ботов можно убирать только в лобби." });
+    const requester = room.players.find((player) => player.socketId === socket.id);
+    if (!requester?.isHost) return callback({ ok: false, error: "Только создатель комнаты может убирать ботов." });
+
+    const bots = room.players.filter((player) => player.isBot);
+    if (bots.length === 0) return callback({ ok: false, error: "В комнате нет ботов." });
+    const lastBot = bots[bots.length - 1]!;
+    room.players = room.players.filter((player) => player.id !== lastBot.id);
+    room.roles.delete(lastBot.id);
+    room.mafiaVotes.delete(lastBot.id);
+    room.dayVotes.delete(lastBot.id);
+    room.bots.delete(lastBot.id);
+    for (const [voterId, targetId] of room.dayVotes) if (targetId === lastBot.id) room.dayVotes.delete(voterId);
     emitRoom(room);
     callback({ ok: true, room: snapshot(room) });
   });
@@ -417,9 +575,10 @@ io.on("connection", (socket) => {
 
     const deck = createRoleDeck(room.players.length);
     room.roles.clear();
+    room.bots.clear();
     room.players.forEach((player, index) => {
       player.alive = true;
-      player.ready = false;
+      if (!player.isBot) player.ready = false;
       const role = deck[index]!;
       room.roles.set(player.id, role);
       io.to(player.socketId).emit("game:role", role);

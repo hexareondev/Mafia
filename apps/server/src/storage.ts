@@ -8,6 +8,7 @@ type PersistableRoom = {
   dayVotes: Map<string, string>;
   roles: Map<string, string>;
   mafiaVotes: Map<string, string>;
+  bots?: Map<string, unknown>;
   players: Array<{ socketId: string }>;
 };
 
@@ -44,6 +45,7 @@ export async function initializeRoomStorage<T extends PersistableRoom>(): Promis
         dayVotes: new Map(parsed.dayVotes),
         roles: new Map(parsed.roles),
         mafiaVotes: new Map(parsed.mafiaVotes),
+        bots: parsed.bots instanceof Map ? parsed.bots : new Map(Object.entries(parsed.bots ?? {})),
       } as T;
       for (const player of room.players) player.socketId = "";
       restored.push(room);
@@ -64,6 +66,7 @@ export function saveStoredRoom(room: PersistableRoom): Promise<void> {
       dayVotes: [...room.dayVotes.entries()],
       roles: [...room.roles.entries()],
       mafiaVotes: [...room.mafiaVotes.entries()],
+      bots: room.bots ? [...room.bots.entries()] : [],
     });
     await client!.set(`${REDIS_PREFIX}${room.code}`, serialized, { EX: ROOM_TTL_SECONDS });
   });
