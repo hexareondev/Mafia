@@ -12,3 +12,6 @@ main:has(.panorama){transition:background-color .55s,color .45s}
 .tile{position:relative}
 .tile[aria-pressed=true]::after{content:'✓';position:absolute;top:3px;right:3px;color:white;background:var(--red);border-radius:50%;width:1.4em}
 .clock{min-width:4ch;text-align:right}
+.round-label{position:absolute;top:10px;left:12px;padding:3px 14px;background:#15262c;color:#ffe9bb;border:3px double var(--gold);font-weight:bold;font-variant-numeric:tabular-nums}
+.seal-frame{display:grid;place-items:center;min-height:180px;margin-bottom:12px;border:3px double var(--gold);background:#00232b;box-shadow:inset 0 0 0 5px #00232b,inset 0 0 0 6px #cb99534a}
+.card .seal-frame img{display:block;width:auto;height:clamp(150px,22vw,205px);max-width:90%;object-fit:contain;margin:6px;border:0}

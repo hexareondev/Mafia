@@ -44,11 +44,13 @@ function roster(){
 }
 const roleText={mafia:'Выберите цель на ночь.',detective:'Проверьте, на чьей стороне игрок.',doctor:'Выберите, кого защитить этой ночью.',civil:'Днём ищите мафию и участвуйте в голосовании.'};
 function card(){
-  const art={detective:'detective',mafia:'face4',doctor:'face2',civil:'face1'}[state.role];
-  return (revealed?'<img src="./assets/'+art+'.webp" alt=""><h2>'+titles[state.role]+'</h2><p>'+roleText[state.role]+'</p>':'<div class="roleback">✦</div><h2>Ваша карта</h2>')+btn('reveal',revealed?'Скрыть карту':'Открыть карту','sub')+(revealed&&state.notes.length?'<p class="gap">'+state.notes.map(esc).join('<br>')+'</p>':'');
+  const front='<div class="seal-frame"><img src="./assets/seal-'+state.role+'.webp" alt=""></div><h2>'+titles[state.role]+'</h2><p>'+roleText[state.role]+'</p>';
+  const back='<div class="roleback">✦</div><h2>Ваша карта</h2>';
+  return (revealed?front:back)+btn('reveal',revealed?'Скрыть карту':'Открыть карту','sub')+(revealed&&state.notes.length?'<p class="gap">'+state.notes.map(esc).join('<br>')+'</p>':'');
 }
 function turn(){
   if(!state.players.find(p=>p.id===state.id).alive)return '<p>Вы наблюдаете за игрой.</p>';
+  if(state.phase==='night' && !revealed)return '<p>Откройте свою карту, чтобы увидеть ночное действие.</p>';
   if(state.move)return '<p>✓ '+(state.phase==='vote'?'Голос принят':'Ход принят')+'</p>';
   if(!state.targets.length)return '<p>'+({night:'Город спит. Дождитесь рассвета.',talk:'Обсудите подозрения с другими игроками.',morning:'Город просыпается.'}[state.phase]||'Дождитесь следующей фазы.')+'</p>';
   return '<p>'+(state.phase==='vote'?'Выберите кандидата':roleText[state.role])+'</p><div class="grid">'+state.players.map((p,i)=>state.targets.includes(p.id)?'<button data-target="'+p.id+'" aria-pressed="false" class="tile"><img src="'+face(i)+'" alt="">'+esc(p.name)+'</button>':'').join('')+'</div><div class="actions">'+btn('move',state.phase==='vote'?'Подтвердить голос':'Подтвердить ход','',true)+'</div>';
@@ -76,12 +78,15 @@ const announcements={night:'Город засыпает',morning:'Город п�
 function render(phaseChanged=false){
   const s=state,lobby=s.phase==='lobby',ended=s.phase==='end',host=s.id===s.host;
   if(!root.querySelector('.panorama')){
-    root.innerHTML='<div class="top"><small></small><span class="clock"></span></div><h1 class="logo"></h1><div class="panorama"><img class="sky city" src="./assets/city.webp" alt=""><img class="sky daylight" src="./assets/day.webp" alt=""><span class="phase-caption"></span></div><div class="layout"></div>';
+    root.innerHTML='<div class="top"><small></small><span class="clock"></span></div><h1 class="logo"></h1><div class="panorama"><img class="sky city" src="./assets/city.webp" alt=""><img class="sky daylight" src="./assets/day-city.webp" alt=""><span class="round-label" hidden></span><span class="phase-caption"></span></div><div class="layout"></div>';
   }
   root.classList.toggle('night',s.phase==='night');
   root.classList.toggle('daylight-scene',!lobby && s.phase!=='night');
   label('.logo',lobby?'Мафия':ended?s.winner:phases[s.phase]);
-  label('.top small',(session.game?'Пробная партия':online?'На связи':'Восстанавливаем связь…')+(s.round?' · Круг '+s.round:''));
+  label('.top small',(session.game?'Пробная партия':online?'На связи':'Восстанавливаем связь…'));
+  const period=lobby||ended?'':(s.phase==='night'?'Ночь ':'День ')+s.round;
+  label('.round-label',period);
+  root.querySelector('.round-label').hidden=!period;
   const layout=root.querySelector('.layout');
   const mode=lobby?'lobby':ended?'end':'playing';
   if(layout.dataset.mode!==mode){
