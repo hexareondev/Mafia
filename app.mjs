@@ -20,7 +20,7 @@ function connect(){
   clearTimeout(retry);online=false;const url=new URL(serverUrl);url.protocol=url.protocol==='https:'?'wss:':'ws:';url.pathname='/room/'+session.code+'/live';
   ws=new WebSocket(url);const current=ws;
   ws.onopen=()=>ws.send(JSON.stringify({token:session.token}));
-  ws.onmessage=e=>{if(ws!==current)return;const data=JSON.parse(e.data);if(data.error)return tell(data.error);online=true;update(data)};
+  ws.onmessage=e=>{if(ws!==current)return;const data=JSON.parse(e.data);if(data.error)return tell(data.error);online=true;sessionStorage.setItem(store,JSON.stringify({token:session.token,state:data}));update(data)};
   ws.onclose=e=>{
     if(current!==ws||!session)return;
     online=false;
@@ -28,15 +28,16 @@ function connect(){
     if(state)render();else waiting();retry=setTimeout(connect,2000);
   };
 }
-function waiting(){root.innerHTML='<section class="panel"><h2>Подключение к комнате</h2><p>Восстанавливаем связь…</p>'+btn('leave','На главную','sub')+'</section>'}
+function waiting(){if(root.querySelector('[data-waiting]'))return;root.innerHTML='<section class="panel" data-waiting><h2>Подключение к комнате</h2><p>Восстанавливаем связь…</p>'+btn('leave','На главную','sub')+'</section>'}
 function update(s){
+  const phaseChanged=Boolean(state && (s.phase!==state.phase || s.round!==state.round));
   if(!state||s.version!==state.version){selected='';confirmSkip=false}
-  state=s;render();
+  state=s;render(phaseChanged);
 }
 function local(){save();update(view(session.game,session.game.host))}
 function leave(){
   clearTimeout(retry);if(ws){const s=ws;ws=null;s.close()}state=null;session=null;selected='';revealed=false;confirmSkip=false;
-  localStorage.removeItem(store);home();
+  localStorage.removeItem(store);sessionStorage.removeItem(store);home();
 }
 function roster(){
   return state.players.map((p,i)=>'<div class="line"><img src="'+face(i)+'" alt=""><b>'+esc(p.name)+'</b><small>'+[p.id===state.id?'Вы':'',p.id===state.host?'Хост':'',p.bot?'Бот':'',!p.alive?'Выбыл':'',p.role?titles[p.role]:''].filter(Boolean).join(' · ')+'</small></div>').join('');
@@ -44,30 +45,79 @@ function roster(){
 const roleText={mafia:'Выберите цель на ночь.',detective:'Проверьте, на чьей стороне игрок.',doctor:'Выберите, кого защитить этой ночью.',civil:'Днём ищите мафию и участвуйте в голосовании.'};
 function card(){
   const art={detective:'detective',mafia:'face4',doctor:'face2',civil:'face1'}[state.role];
-  return '<section class="card">'+(revealed?'<img src="./assets/'+art+'.webp" alt=""><h2>'+titles[state.role]+'</h2><p>'+roleText[state.role]+'</p>':'<div class="roleback">✦</div><h2>Ваша карта</h2>')+btn('reveal',revealed?'Скрыть карту':'Открыть карту','sub')+(revealed&&state.notes.length?'<p class="gap">'+state.notes.map(esc).join('<br>')+'</p>':'')+'</section>';
+  return (revealed?'<img src="./assets/'+art+'.webp" alt=""><h2>'+titles[state.role]+'</h2><p>'+roleText[state.role]+'</p>':'<div class="roleback">✦</div><h2>Ваша карта</h2>')+btn('reveal',revealed?'Скрыть карту':'Открыть карту','sub')+(revealed&&state.notes.length?'<p class="gap">'+state.notes.map(esc).join('<br>')+'</p>':'');
 }
 function turn(){
   if(!state.players.find(p=>p.id===state.id).alive)return '<p>Вы наблюдаете за игрой.</p>';
   if(state.move)return '<p>✓ '+(state.phase==='vote'?'Голос принят':'Ход принят')+'</p>';
   if(!state.targets.length)return '<p>'+({night:'Город спит. Дождитесь рассвета.',talk:'Обсудите подозрения с другими игроками.',morning:'Город просыпается.'}[state.phase]||'Дождитесь следующей фазы.')+'</p>';
-  return '<p>'+(state.phase==='vote'?'Выберите кандидата':roleText[state.role])+'</p><div class="grid">'+state.players.map((p,i)=>state.targets.includes(p.id)?'<button data-target="'+p.id+'" aria-pressed="'+(selected===p.id)+'" class="tile '+(selected===p.id?'chosen':'')+'"><img src="'+face(i)+'" alt="">'+(selected===p.id?'✓ ':'')+esc(p.name)+'</button>':'').join('')+'</div><div class="actions">'+btn('move',state.phase==='vote'?'Подтвердить голос':'Подтвердить ход','',!selected)+'</div>';
+  return '<p>'+(state.phase==='vote'?'Выберите кандидата':roleText[state.role])+'</p><div class="grid">'+state.players.map((p,i)=>state.targets.includes(p.id)?'<button data-target="'+p.id+'" aria-pressed="false" class="tile"><img src="'+face(i)+'" alt="">'+esc(p.name)+'</button>':'').join('')+'</div><div class="actions">'+btn('move',state.phase==='vote'?'Подтвердить голос':'Подтвердить ход','',true)+'</div>';
 }
-function render(){
-  const s=state,lobby=s.phase==='lobby',host=s.id===s.host;
-  root.className=s.phase==='night'?'night':'';
-  const heading=lobby?'Мафия':s.phase==='end'?s.winner:phases[s.phase];
-  const top='<div class="top"><small>'+(session.game?'Пробная партия':online?'На связи':'Восстанавливаем связь…')+(s.round?' · Круг '+s.round:'')+'</small><span class="clock"></span></div>';
-  const list='<section class="panel"><h2>За столом · '+s.players.length+'</h2>'+roster()+'</section>';
-  let body;
-  if(lobby)body=list+'<section class="panel"><h2>Лобби</h2>'+(session.game?'<p>Тренировка с ботами</p>':'<p>Код приглашения<br><strong class="code">'+esc(s.code)+'</strong></p>'+btn('copy','Скопировать ссылку','sub'))+'<p class="hint gap">От 6 до 12 игроков</p><div class="actions">'+(host?btn('bot','Добавить бота','sub',s.players.length>=12)+btn('start','Начать игру','',s.players.length<6):'Ждём начала партии')+'</div></section>';
-  else if(s.phase==='end')body=list+'<section class="panel"><h2>Развязка</h2><p>'+esc(s.news)+'</p>'+btn('leave','На главную')+'</section>';
-  else body=card()+'<section class="panel"><h2>'+phases[s.phase]+' '+s.round+'</h2><p>'+esc(s.news)+'</p>'+turn()+(host?'<div class="actions gap">'+(confirmSkip?btn('skip','Завершить фазу сейчас')+btn('cancel','Отмена','sub'):btn('askskip','Пропустить фазу','sub'))+'</div>':'')+'</section>';
-  root.innerHTML=top+'<h1 class="logo">'+esc(heading)+'</h1><img class="sky" alt="" src="./assets/'+(lobby||s.phase==='night'?'city':'day')+'.webp"><div class="layout">'+body+'</div>';
+const contentCache=new WeakMap();
+function fill(selector,html){
+  const element=root.querySelector(selector);
+  if(contentCache.get(element)===html)return;
+  element.innerHTML=html;
+  contentCache.set(element,html);
+}
+function label(selector,value){
+  const element=root.querySelector(selector);
+  if(element.textContent!==value)element.textContent=value;
+}
+function selection(){
+  for(const tile of root.querySelectorAll('[data-target]')){
+    const next=String(tile.dataset.target===selected);
+    if(tile.getAttribute('aria-pressed')!==next)tile.setAttribute('aria-pressed',next);
+  }
+  const button=root.querySelector('[data-action="move"]');
+  if(button && button.disabled===Boolean(selected))button.disabled=!selected;
+}
+const announcements={night:'Город засыпает',morning:'Город просыпается',talk:'Время обсуждения',vote:'Голосование открыто',end:'Игра окончена'};
+function render(phaseChanged=false){
+  const s=state,lobby=s.phase==='lobby',ended=s.phase==='end',host=s.id===s.host;
+  if(!root.querySelector('.panorama')){
+    root.innerHTML='<div class="top"><small></small><span class="clock"></span></div><h1 class="logo"></h1><div class="panorama"><img class="sky city" src="./assets/city.webp" alt=""><img class="sky daylight" src="./assets/day.webp" alt=""><span class="phase-caption"></span></div><div class="layout"></div>';
+  }
+  root.classList.toggle('night',s.phase==='night');
+  root.classList.toggle('daylight-scene',!lobby && s.phase!=='night');
+  label('.logo',lobby?'Мафия':ended?s.winner:phases[s.phase]);
+  label('.top small',(session.game?'Пробная партия':online?'На связи':'Восстанавливаем связь…')+(s.round?' · Круг '+s.round:''));
+  const layout=root.querySelector('.layout');
+  const mode=lobby?'lobby':ended?'end':'playing';
+  if(layout.dataset.mode!==mode){
+    layout.dataset.mode=mode;
+    layout.innerHTML=mode==='playing'
+      ? '<section class="card"></section><section class="panel"><h2 class="phase-title"></h2><p class="news"></p><div class="turn"></div><div class="host-actions"></div></section>'
+      : '<section class="panel"><h2 class="roster-title"></h2><div class="roster"></div></section><section class="panel details"></section>';
+  }
+  if(mode==='playing'){
+    fill('.card',card());
+    label('.phase-title',phases[s.phase]+' '+s.round);
+    label('.news',s.news||'');
+    fill('.turn',turn());
+    selection();
+    fill('.host-actions',host?'<div class="actions gap">'+(confirmSkip?btn('skip','Завершить фазу сейчас')+btn('cancel','Отмена','sub'):btn('askskip','Пропустить фазу','sub'))+'</div>':'');
+  }else{
+    label('.roster-title','За столом · '+s.players.length);
+    fill('.roster',roster());
+    fill('.details',lobby?'<h2>Лобби</h2>'+(session.game?'<p>Тренировка с ботами</p>':'<p>Код приглашения<br><strong class="code">'+esc(s.code)+'</strong></p>'+btn('copy','Скопировать ссылку','sub'))+'<p class="hint gap">От 6 до 12 игроков</p><div class="actions">'+(host?btn('bot','Добавить бота','sub',s.players.length>=12)+btn('start','Начать игру','',s.players.length<6):'Ждём начала партии')+'</div>':'<h2>Развязка</h2><p>'+esc(s.news)+'</p>'+btn('leave','На главную'));
+  }
   clock();
+  if(phaseChanged){
+    const caption=root.querySelector('.phase-caption');
+    caption.textContent=announcements[s.phase]||'';
+    for(const animation of caption.getAnimations())animation.cancel();
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      caption.animate([{opacity:0},{opacity:1,offset:.18},{opacity:1,offset:.75},{opacity:0}],{duration:1600,easing:'ease-in-out'});
+      const heading=root.querySelector('.phase-title')||root.querySelector('.logo');
+      heading.animate([{opacity:.25,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:380,easing:'ease-out'});
+    }
+  }
 }
 function clock(){
-  const el=document.querySelector('.clock');if(!el||!state?.deadline)return;
-  const n=Math.max(0,Math.ceil((state.deadline-Date.now())/1000));el.textContent=Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
+  if(!state)return;
+  const n=Math.max(0,Math.ceil((state.deadline-Date.now())/1000));
+  label('.clock',state.deadline?Math.floor(n/60)+':'+String(n%60).padStart(2,'0'):'');
 }
 function submit(type){
   const a={type,version:state.version,target:selected};
@@ -77,7 +127,7 @@ function submit(type){
 root.addEventListener('click',async e=>{
   const button=e.target.closest('button');if(!button)return;
   try{
-    if(button.dataset.target){selected=button.dataset.target;render();return}
+    if(button.dataset.target){selected=button.dataset.target;selection();return}
     const type=button.dataset.action;
     if(['demo','create','join'].includes(type)){
       const name=document.querySelector('#name').value.trim()||(type==='demo'?'Саша':'');
@@ -100,5 +150,11 @@ setInterval(()=>{
   if(session?.game?.deadline&&Date.now()>=session.game.deadline){advance(session.game);local()}else clock();
 },350);
 if(session&&(!invite||session.code===invite)){
-  if(session.game)local();else if(serverUrl){waiting();connect()}else home();
+  if(session.game)local();
+  else if(serverUrl){
+    const cached=JSON.parse(sessionStorage.getItem(store)||'null');
+    if(cached?.token===session.token && cached.state.code===session.code)update(cached.state);
+    else waiting();
+    connect();
+  }else home();
 }else home();
