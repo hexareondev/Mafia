@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: mafia-room-relay
+    runtime: docker
+    plan: free
+    rootDir: relay
+    healthCheckPath: /healthz

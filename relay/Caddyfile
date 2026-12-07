@@ -1,0 +1,32 @@
+{
+	admin off
+	auto_https off
+}
+:{$PORT:7860} {
+	@probe {
+		method GET
+		path /
+	}
+	@write {
+		method POST
+		path /create /room/*/join
+	}
+	@live {
+		method GET
+		path /room/*/live
+		header Upgrade websocket
+	}
+	route {
+		respond /healthz "OK" 200
+		reverse_proxy @probe https://mafia.hexareon-dev.workers.dev {
+			header_up Host mafia.hexareon-dev.workers.dev
+		}
+		reverse_proxy @write https://mafia.hexareon-dev.workers.dev {
+			header_up Host mafia.hexareon-dev.workers.dev
+		}
+		reverse_proxy @live https://mafia.hexareon-dev.workers.dev {
+			header_up Host mafia.hexareon-dev.workers.dev
+		}
+		respond 404
+	}
+}

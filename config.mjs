@@ -1,1 +1,2 @@
 export const serverUrl = 'https://mafia.hexareon-dev.workers.dev';
+export const relayUrl = '';

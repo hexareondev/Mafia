@@ -1,5 +1,9 @@
 import {create,join,action,advance,view,titles,phases} from './game.mjs';
-import {serverUrl} from './config.mjs';
+import * as config from './config.mjs';
+const {serverUrl,relayUrl}=config;
+const routes=[...new Set([serverUrl,relayUrl].filter(Boolean))];
+let route=serverUrl;
+const networkMessage='Не удалось связаться с сервером игры. Проверьте подключение или попробуйте другую сеть.';
 const root=document.querySelector('#app'),notice=document.querySelector('#notice');
 const store='mafia-noir-v1',invite=new URL(location.href).searchParams.get('room')||'';
 let session=JSON.parse(localStorage.getItem(store)||'null'),state,ws,retry,selected='',revealed=false,confirmSkip=false,toastTimer,online=false;
@@ -11,20 +15,46 @@ function tell(msg){notice.textContent=msg;notice.hidden=false;clearTimeout(toast
 function home(){
   root.className='';root.innerHTML='<h1 class="logo">Мафия</h1><img class="sky" src="./assets/city.webp" alt="Ночная улица под дождём"><div class="layout"><section class="panel"><h2>За игровой стол</h2><label>Ваше имя<input id="name" maxlength="22" autocomplete="nickname" value="'+esc(localStorage.getItem('mafia-name')||'')+'"></label><label>Код комнаты<input id="code" maxlength="5" autocapitalize="characters" value="'+esc(invite)+'" placeholder="Например, K7M4A"></label><div class="actions">'+btn('join','Войти')+btn('create','Создать комнату','sub')+'</div></section><section class="panel"><h2>Пробная партия</h2><p>Один игрок и пять ботов. Пройдите путь от первой ночи до развязки.</p>'+btn('demo','Играть с ботами')+'</section></div>';
 }
+async function fetchJSON(url,options,timeout){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeout);
+  try{
+    const response=await fetch(url,{...options,signal:controller.signal});
+    return {response,result:await response.json()};
+  }finally{clearTimeout(timer)}
+}
 async function request(path,data){
   if(!serverUrl)throw Error('Онлайн-комнаты ещё не подключены. Доступна пробная партия с ботами.');
-  const r=await fetch(serverUrl.replace(/\/$/,'')+path,{method:'POST',body:JSON.stringify(data)});
-  const res=await r.json();if(!r.ok)throw Error(res.error||'Сервер недоступен');return res;
+  route=serverUrl;
+  if(routes.length>1){
+    // Probe before sending the non-idempotent join/create request.
+    const probes=routes.map(async base=>{
+      const {response,result}=await fetchJSON(base+'/',{cache:'no-store'},base===relayUrl?90000:7000);
+      if(response.status!==404 || !result.error)throw Error(networkMessage);
+      return base;
+    });
+    const hint=setTimeout(()=>tell('Проверяем запасное подключение. Первый вход может занять около минуты.'),3500);
+    try{route=await Promise.any(probes)}catch{throw Error(networkMessage)}finally{clearTimeout(hint)}
+  }
+  let response,result;
+  try{
+    ({response,result}=await fetchJSON(route+path,{method:'POST',body:JSON.stringify(data)},20000));
+  }catch{throw Error(networkMessage)}
+  if(!response.ok)throw Error(result.error||'Сервер временно недоступен');
+  return result;
 }
 function connect(){
-  clearTimeout(retry);online=false;const url=new URL(serverUrl);url.protocol=url.protocol==='https:'?'wss:':'ws:';url.pathname='/room/'+session.code+'/live';
+  clearTimeout(retry);online=false;const url=new URL(route);url.protocol=url.protocol==='https:'?'wss:':'ws:';url.pathname='/room/'+session.code+'/live';
   ws=new WebSocket(url);const current=ws;
-  ws.onopen=()=>ws.send(JSON.stringify({token:session.token}));
-  ws.onmessage=e=>{if(ws!==current)return;const data=JSON.parse(e.data);if(data.error)return tell(data.error);online=true;sessionStorage.setItem(store,JSON.stringify({token:session.token,state:data}));update(data)};
+  const handshake=setTimeout(()=>current.close(),15000);
+  ws.onopen=()=>current.send(JSON.stringify({token:session.token}));
+  ws.onmessage=e=>{if(ws!==current)return;const data=JSON.parse(e.data);if(data.error)return tell(data.error);clearTimeout(handshake);online=true;sessionStorage.setItem(store,JSON.stringify({token:session.token,state:data}));update(data)};
   ws.onclose=e=>{
+    clearTimeout(handshake);
     if(current!==ws||!session)return;
     online=false;
     if(e.code===1008){leave();tell('Сессия истекла. Войдите в комнату снова.');return}
+    route=routes[(routes.indexOf(route)+1)%routes.length];
     if(state)render();else waiting();retry=setTimeout(connect,2000);
   };
 }
