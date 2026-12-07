@@ -6,7 +6,7 @@ let session=JSON.parse(localStorage.getItem(store)||'null'),state,ws,retry,selec
 const save=()=>localStorage.setItem(store,JSON.stringify(session));
 const esc=s=>String(s??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'})[c]);
 const btn=(id,label,style='',disabled=false)=>'<button data-action="'+id+'" class="'+style+'" '+(disabled?'disabled':'')+'>'+label+'</button>';
-const face=i=>'./assets/face'+(i%6)+'.webp';
+const face=i=>'./assets/face'+(i%12)+'.webp';
 function tell(msg){notice.textContent=msg;notice.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>notice.hidden=true,4500)}
 function home(){
   root.className='';root.innerHTML='<h1 class="logo">Мафия</h1><img class="sky" src="./assets/city.webp" alt="Ночная улица под дождём"><div class="layout"><section class="panel"><h2>За игровой стол</h2><label>Ваше имя<input id="name" maxlength="22" autocomplete="nickname" value="'+esc(localStorage.getItem('mafia-name')||'')+'"></label><label>Код комнаты<input id="code" maxlength="5" autocapitalize="characters" value="'+esc(invite)+'" placeholder="Например, K7M4A"></label><div class="actions">'+btn('join','Войти')+btn('create','Создать комнату','sub')+'</div></section><section class="panel"><h2>Пробная партия</h2><p>Один игрок и пять ботов. Пройдите путь от первой ночи до развязки.</p>'+btn('demo','Играть с ботами')+'</section></div>';
@@ -51,7 +51,6 @@ function card(){
 function turn(){
   if(!state.players.find(p=>p.id===state.id).alive)return '<p>Вы наблюдаете за игрой.</p>';
   if(state.phase==='night' && !revealed)return '<p>Откройте свою карту, чтобы увидеть ночное действие.</p>';
-  if(state.move)return '<p>✓ '+(state.phase==='vote'?'Голос принят':'Ход принят')+'</p>';
   if(!state.targets.length)return '<p>'+({night:'Город спит. Дождитесь рассвета.',talk:'Обсудите подозрения с другими игроками.',morning:'Город просыпается.'}[state.phase]||'Дождитесь следующей фазы.')+'</p>';
   return '<p>'+(state.phase==='vote'?'Выберите кандидата':roleText[state.role])+'</p><div class="grid">'+state.players.map((p,i)=>state.targets.includes(p.id)?'<button data-target="'+p.id+'" aria-pressed="false" class="tile"><img src="'+face(i)+'" alt="">'+esc(p.name)+'</button>':'').join('')+'</div><div class="actions">'+btn('move',state.phase==='vote'?'Подтвердить голос':'Подтвердить ход','',true)+'</div>';
 }
@@ -59,8 +58,20 @@ const contentCache=new WeakMap();
 function fill(selector,html){
   const element=root.querySelector(selector);
   if(contentCache.get(element)===html)return;
+  const smooth=contentCache.has(element) && element.matches('.turn,.card,.host-actions') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const from=smooth?element.getBoundingClientRect().height:0;
+  const focusAction=element.contains(document.activeElement)?document.activeElement.dataset.action:null;
+  for(const animation of element.getAnimations())animation.cancel();
   element.innerHTML=html;
   contentCache.set(element,html);
+  if(focusAction)element.querySelector('[data-action="'+focusAction+'"]')?.focus({preventScroll:true});
+  if(smooth){
+    const to=element.getBoundingClientRect().height;
+    if(Math.abs(to-from)>1)element.animate([
+      {height:from+'px',overflow:'clip'},{height:to+'px',overflow:'clip'}
+    ],{duration:280,easing:'cubic-bezier(.2,.7,.25,1)'});
+    for(const child of element.children)child.animate([{opacity:.55},{opacity:1}],{duration:180});
+  }
 }
 function label(selector,value){
   const element=root.querySelector(selector);
@@ -68,11 +79,16 @@ function label(selector,value){
 }
 function selection(){
   for(const tile of root.querySelectorAll('[data-target]')){
-    const next=String(tile.dataset.target===selected);
+    const next=String(tile.dataset.target===(state.move||selected));
+    tile.disabled=Boolean(state.move);
     if(tile.getAttribute('aria-pressed')!==next)tile.setAttribute('aria-pressed',next);
   }
   const button=root.querySelector('[data-action="move"]');
-  if(button && button.disabled===Boolean(selected))button.disabled=!selected;
+  if(button){
+    button.disabled=Boolean(state.move)||!selected;
+    const caption=state.move?(state.phase==='vote'?'✓ Голос принят':'✓ Ход принят'):(state.phase==='vote'?'Подтвердить голос':'Подтвердить ход');
+    if(button.textContent!==caption)button.textContent=caption;
+  }
 }
 const announcements={night:'Город засыпает',morning:'Город просыпается',talk:'Время обсуждения',vote:'Голосование открыто',end:'Игра окончена'};
 function render(phaseChanged=false){
