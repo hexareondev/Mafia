@@ -1,2 +1,1 @@
-// Paste the public HTTPS address printed by wrangler deploy.
-export const serverUrl = '';
+export const serverUrl = 'https://mafia.hexareon-dev.workers.dev';
