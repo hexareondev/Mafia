@@ -1,4 +1,4 @@
-import {create,join,ensure,action,advance,view} from '../game.mjs';
+import {create,join,ensure,action,advance,view,leavePlayer} from '../game.mjs';
 function code(){
   const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   return Array.from(crypto.getRandomValues(new Uint8Array(5)),n=>chars[n%chars.length]).join('');
@@ -29,7 +29,7 @@ export class Room{
   }
   send(ws,value){try{ws.send(JSON.stringify(value))}catch{}}
   publish(g){for(const ws of this.ctx.getWebSockets()){
-    const id=ws.deserializeAttachment();if(id)this.send(ws,view(g,id));
+    const id=ws.deserializeAttachment();if(id&&g.players.some(p=>p.id===id))this.send(ws,view(g,id));
   }}
   async fetch(req){
     return this.ctx.blockConcurrencyWhile(async()=>{
@@ -42,7 +42,7 @@ export class Room{
             const game=create(u.searchParams.get('code'),name);
             await this.save({game,keys:{[token]:game.host}});return json({code:game.code,token});
           }
-          ensure(d,'Комната не найдена');const id=join(d.game,name);d.keys[token]=id;
+          ensure(d&&!d.closed,'Комната закрыта или не найдена');const id=join(d.game,name);d.keys[token]=id;
           await this.save(d);this.publish(d.game);return json({code:d.game.code,token});
         }
         ensure(d,'Комната не найдена');ensure(req.headers.get('Upgrade')?.toLowerCase()==='websocket','Требуется WebSocket');
@@ -56,10 +56,28 @@ export class Room{
       try{
         const a=JSON.parse(raw),d=await this.ctx.storage.get('room');
         let id=ws.deserializeAttachment();
+        if(!d||d.closed){ws.close(4001,'Room closed');return}
+        if(id && !Object.values(d.keys).includes(id)){ws.close(4002,'Player left');return}
         if(!id){
           if(!Object.hasOwn(d.keys,a.token)){ws.close(1008,'Invalid session');return}
           id=d.keys[a.token];ws.serializeAttachment(id);
         }else{
+          if(a.type==='closeRoom'){
+            ensure(id===d.game.host,'Закрыть комнату может только хост');
+            await this.ctx.storage.transaction(async tx=>{
+              await tx.put('room',{closed:true});
+              await tx.deleteAlarm();
+            });
+            for(const peer of this.ctx.getWebSockets())peer.close(4001,'Room closed');
+            return;
+          }
+          if(a.type==='leaveRoom'){
+            leavePlayer(d.game,id);
+            for(const [token,owner] of Object.entries(d.keys))if(owner===id)delete d.keys[token];
+            await this.save(d);
+            for(const peer of this.ctx.getWebSockets())if(peer.deserializeAttachment()===id)peer.close(4002,'Player left');
+            this.publish(d.game);return;
+          }
           if(d.game.deadline&&Date.now()>=d.game.deadline){advance(d.game);await this.save(d);this.publish(d.game);return}
           action(d.game,id,a);await this.save(d);this.publish(d.game);return;
         }
@@ -69,8 +87,8 @@ export class Room{
   }
   async alarm(){await this.ctx.blockConcurrencyWhile(async()=>{
     const d=await this.ctx.storage.get('room');
-    if(d?.game.deadline&&Date.now()>=d.game.deadline){advance(d.game);await this.save(d);this.publish(d.game)}
-    else if(d?.game.deadline)await this.ctx.storage.setAlarm(d.game.deadline);
+    if(d?.game?.deadline&&Date.now()>=d.game.deadline){advance(d.game);await this.save(d);this.publish(d.game)}
+    else if(d?.game?.deadline)await this.ctx.storage.setAlarm(d.game.deadline);
   })}
   webSocketClose(ws,code){try{ws.close(code===1006?1000:code)}catch{}}
 }

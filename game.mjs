@@ -44,6 +44,23 @@ function victory(g){
   const alive=g.players.filter(p=>p.alive),m=alive.filter(p=>p.role==='mafia').length;
   return !m?'Город победил':m*2>=alive.length?'Мафия победила':'';
 }
+export function leavePlayer(g,id){
+  ensure(id!==g.host,'Хост может закрыть комнату');
+  const p=g.players.find(q=>q.id===id);
+  ensure(p,'Участник не найден');
+  if(g.phase==='lobby'){
+    g.players=g.players.filter(q=>q.id!==id);
+    return;
+  }
+  if(g.phase==='end'||!p.alive)return;
+  p.alive=false;
+  for(const [actor,target] of Object.entries(g.moves)){
+    if(actor===id||target===id)delete g.moves[actor];
+  }
+  g.news=p.name+' покидает игру';
+  g.winner=victory(g);
+  if(g.winner)enter(g,'end',Date.now());
+}
 export function advance(g,now=Date.now()){
   const byId=id=>g.players.find(p=>p.id===id);
   if(g.phase==='night'){

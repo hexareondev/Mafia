@@ -53,6 +53,7 @@ function connect(){
     clearTimeout(handshake);
     if(current!==ws||!session)return;
     online=false;
+    if(e.code===4001||e.code===4002){leave();tell(e.code===4001?'Комната закрыта':'Вы вышли из комнаты');return}
     if(e.code===1008){leave();tell('Сессия истекла. Войдите в комнату снова.');return}
     route=routes[(routes.indexOf(route)+1)%routes.length];
     if(state)render();else waiting();retry=setTimeout(connect,2000);
@@ -124,10 +125,11 @@ const announcements={night:'Город засыпает',morning:'Город п�
 function render(phaseChanged=false){
   const s=state,lobby=s.phase==='lobby',ended=s.phase==='end',host=s.id===s.host;
   if(!root.querySelector('.panorama')){
-    root.innerHTML='<div class="top"><small></small><span class="clock"></span></div><h1 class="logo"></h1><div class="panorama"><img class="sky city" src="./assets/city.webp" alt=""><img class="sky daylight" src="./assets/day-city.webp" alt=""><span class="round-label" hidden></span><span class="phase-caption"></span></div><div class="layout"></div>';
+    root.innerHTML='<div class="top"><small></small><span class="clock"></span><span class="room-exit"></span></div><h1 class="logo"></h1><div class="panorama"><img class="sky city" src="./assets/city.webp" alt=""><img class="sky daylight" src="./assets/day-city.webp" alt=""><span class="round-label" hidden></span><span class="phase-caption"></span></div><div class="layout"></div>';
   }
   root.classList.toggle('night',s.phase==='night');
   root.classList.toggle('daylight-scene',!lobby && s.phase!=='night');
+  fill('.room-exit',host?btn('closeRoom','Закрыть комнату','sub'):btn('leaveRoom','Выйти из комнаты','sub'));
   label('.logo',lobby?'Мафия':ended?s.winner:phases[s.phase]);
   label('.top small',(session.game?'Пробная партия':online?'На связи':'Восстанавливаем связь…'));
   const period=lobby||ended?'':(s.phase==='night'?'Ночь ':'День ')+s.round;
@@ -151,7 +153,7 @@ function render(phaseChanged=false){
   }else{
     label('.roster-title','За столом · '+s.players.length);
     fill('.roster',roster());
-    fill('.details',lobby?'<h2>Лобби</h2>'+(session.game?'<p>Тренировка с ботами</p>':'<p>Код приглашения<br><strong class="code">'+esc(s.code)+'</strong></p>'+btn('copy','Скопировать ссылку','sub'))+'<p class="hint gap">От 6 до 12 игроков</p><div class="actions">'+(host?btn('bot','Добавить бота','sub',s.players.length>=12)+btn('start','Начать игру','',s.players.length<6):'Ждём начала партии')+'</div>':'<h2>Развязка</h2><p>'+esc(s.news)+'</p>'+btn('leave','На главную'));
+    fill('.details',lobby?'<h2>Лобби</h2>'+(session.game?'<p>Тренировка с ботами</p>':'<p>Код приглашения<br><strong class="code">'+esc(s.code)+'</strong></p>'+btn('copy','Скопировать ссылку','sub'))+'<p class="hint gap">От 6 до 12 игроков</p><div class="actions">'+(host?btn('bot','Добавить бота','sub',s.players.length>=12)+btn('start','Начать игру','',s.players.length<6):'Ждём начала партии')+'</div>':'<h2>Развязка</h2><p>'+esc(s.news)+'</p>');
   }
   clock();
   if(phaseChanged){
@@ -191,6 +193,11 @@ root.addEventListener('click',async e=>{
       try{session=await request(type==='join'?'/room/'+code+'/join':'/create',{name});save();waiting();connect()}
       finally{root.querySelectorAll('button').forEach(b=>b.disabled=false)}
     }else if(type==='copy'){const u=new URL(location.href);u.searchParams.set('room',state.code);await navigator.clipboard.writeText(u.href);tell('Ссылка скопирована')}
+    else if(type==='closeRoom'||type==='leaveRoom'){
+      if(type==='closeRoom'&&!window.confirm('Закрыть комнату для всех игроков? Вернуться в эту партию будет нельзя.'))return;
+      if(session.game){leave();return}
+      submit(type);
+    }
     else if(type==='leave')leave();
     else if(type==='reveal'){revealed=!revealed;render()}
     else if(type==='askskip'||type==='cancel'){confirmSkip=type==='askskip';render()}
