@@ -48,7 +48,7 @@ function connect(){
   ws=new WebSocket(url);const current=ws;
   const handshake=setTimeout(()=>current.close(),15000);
   ws.onopen=()=>current.send(JSON.stringify({token:session.token}));
-  ws.onmessage=e=>{if(ws!==current)return;const data=JSON.parse(e.data);if(data.error)return tell(data.error);clearTimeout(handshake);online=true;sessionStorage.setItem(store,JSON.stringify({token:session.token,state:data}));update(data)};
+  ws.onmessage=e=>{if(ws!==current)return;const data=JSON.parse(e.data);if(data.sessionEnded){clearTimeout(handshake);leave();tell(data.sessionEnded==='closed'?'Комната закрыта':'Вы вышли из комнаты');return}if(data.error)return tell(data.error);clearTimeout(handshake);online=true;sessionStorage.setItem(store,JSON.stringify({token:session.token,state:data}));update(data)};
   ws.onclose=e=>{
     clearTimeout(handshake);
     if(current!==ws||!session)return;

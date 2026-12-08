@@ -28,6 +28,11 @@ export class Room{
     });
   }
   send(ws,value){try{ws.send(JSON.stringify(value))}catch{}}
+  endSession(ws,code){
+    const reason=code===4001?'Room closed':'Player left';
+    this.send(ws,{sessionEnded:code===4001?'closed':'left'});
+    try{ws.close(code,reason)}catch{}
+  }
   publish(g){for(const ws of this.ctx.getWebSockets()){
     const id=ws.deserializeAttachment();if(id&&g.players.some(p=>p.id===id))this.send(ws,view(g,id));
   }}
@@ -56,8 +61,8 @@ export class Room{
       try{
         const a=JSON.parse(raw),d=await this.ctx.storage.get('room');
         let id=ws.deserializeAttachment();
-        if(!d||d.closed){ws.close(4001,'Room closed');return}
-        if(id && !Object.values(d.keys).includes(id)){ws.close(4002,'Player left');return}
+        if(!d||d.closed){this.endSession(ws,4001);return}
+        if(id && !Object.values(d.keys).includes(id)){this.endSession(ws,4002);return}
         if(!id){
           if(!Object.hasOwn(d.keys,a.token)){ws.close(1008,'Invalid session');return}
           id=d.keys[a.token];ws.serializeAttachment(id);
@@ -68,14 +73,14 @@ export class Room{
               await tx.put('room',{closed:true});
               await tx.deleteAlarm();
             });
-            for(const peer of this.ctx.getWebSockets())peer.close(4001,'Room closed');
+            for(const peer of this.ctx.getWebSockets())this.endSession(peer,4001);
             return;
           }
           if(a.type==='leaveRoom'){
             leavePlayer(d.game,id);
             for(const [token,owner] of Object.entries(d.keys))if(owner===id)delete d.keys[token];
             await this.save(d);
-            for(const peer of this.ctx.getWebSockets())if(peer.deserializeAttachment()===id)peer.close(4002,'Player left');
+            for(const peer of this.ctx.getWebSockets())if(peer.deserializeAttachment()===id)this.endSession(peer,4002);
             this.publish(d.game);return;
           }
           if(d.game.deadline&&Date.now()>=d.game.deadline){advance(d.game);await this.save(d);this.publish(d.game);return}
