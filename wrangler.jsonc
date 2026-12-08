@@ -1,5 +1,5 @@
 {
-  "name": "mafia-city-rooms",
+  "name": "mafia",
   "main": "server/worker.mjs",
   "compatibility_date": "2025-08-01",
   "workers_dev": true,
